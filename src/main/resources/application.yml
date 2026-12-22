@@ -38,6 +38,8 @@ eureka:
 ms:
   reservas:
     url: ${MS_RESERVAS_URL:http://localhost:8084}
+  seguros:
+    url: ${MS_SEGUROS_URL:http://localhost:8089}
 
 # Webpay Plus (Transbank). Sin código de comercio ni llave se usa el ambiente de
 # INTEGRACIÓN, con las credenciales públicas de prueba del SDK: no se cobra dinero real.
