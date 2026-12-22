@@ -28,6 +28,9 @@ public class PagoAssembler extends RepresentationModelAssemblerSupport <Pago, Pa
         dto.setFechaPago(entidad.getFechaPago());
         dto.setFechaVencimiento(entidad.getFechaVencimiento());
         dto.setEstadoPago(entidad.getEstadoPago());
+        dto.setMontoReembolso(entidad.getMontoReembolso());
+        dto.setCodigoAutorizacion(entidad.getCodigoAutorizacion());
+        dto.setUltimosDigitosTarjeta(entidad.getUltimosDigitosTarjeta());
 
         dto.add(linkTo(methodOn(PagoV2Controller.class).obtenerPorId(entidad.getIdPago())).withSelfRel());
 

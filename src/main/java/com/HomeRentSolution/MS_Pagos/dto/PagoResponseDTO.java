@@ -16,7 +16,10 @@ public class PagoResponseDTO extends RepresentationModel<PagoResponseDTO>{
     private Long idInquilino;
     private BigDecimal montoTotal;
     private BigDecimal montoPagado;
+    private BigDecimal montoReembolso;
     private LocalDateTime fechaPago;
     private LocalDateTime fechaVencimiento;
     private EstadoPago estadoPago;
+    private String codigoAutorizacion;
+    private String ultimosDigitosTarjeta;
 }
