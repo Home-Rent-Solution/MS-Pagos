@@ -24,7 +24,6 @@ spring:
     port: ${SPRING_RABBITMQ_PORT:5672}
     username: ${SPRING_RABBITMQ_USERNAME:guest}
     password: ${SPRING_RABBITMQ_PASSWORD:guest}
-    publicacion-habilitada: ${RABBITMQ_PUBLICACION_HABILITADA:false}
   main:
     allow-bean-definition-overriding: true
 
@@ -39,9 +38,16 @@ eureka:
 ms:
   reservas:
     url: ${MS_RESERVAS_URL:http://localhost:8084}
-    validacion-habilitada: ${MS_RESERVAS_VALIDACION_HABILITADA:true}
-  inquilinos:
-    url: ${MS_INQUILINOS_URL:http://localhost:8083}
+
+# Webpay Plus (Transbank). Sin código de comercio ni llave se usa el ambiente de
+# INTEGRACIÓN, con las credenciales públicas de prueba del SDK: no se cobra dinero real.
+webpay:
+  codigo-comercio: ${WEBPAY_CODIGO_COMERCIO:}
+  api-key: ${WEBPAY_API_KEY:}
+  # a dónde vuelve el navegador después del formulario de Webpay (pasa por el API Gateway)
+  url-retorno: ${WEBPAY_URL_RETORNO:http://localhost:8090/api/v1/pagos/webpay/retorno}
+  # frontend: ahí se muestra el resultado del pago
+  url-frontend: ${WEBPAY_URL_FRONTEND:http://localhost:5173}
 
 springdoc:
   api-docs:
@@ -62,5 +68,3 @@ spring:
     properties:
       hibernate:
         format_sql: true
-
-
