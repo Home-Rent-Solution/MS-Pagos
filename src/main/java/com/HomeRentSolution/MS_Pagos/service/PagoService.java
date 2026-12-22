@@ -1,31 +1,36 @@
 package com.HomeRentSolution.MS_Pagos.service;
 
+import cl.transbank.webpay.exception.TransactionCommitException;
+import cl.transbank.webpay.exception.TransactionCreateException;
 import cl.transbank.webpay.webpayplus.WebpayPlus;
 import cl.transbank.webpay.webpayplus.responses.WebpayPlusTransactionCommitResponse;
 import cl.transbank.webpay.webpayplus.responses.WebpayPlusTransactionCreateResponse;
-import com.HomeRentSolution.MS_Pagos.config.AppConfig;
 import com.HomeRentSolution.MS_Pagos.client.ReservaClient;
+import com.HomeRentSolution.MS_Pagos.config.AppConfig;
 import com.HomeRentSolution.MS_Pagos.dto.PagoCancelacionEvento;
 import com.HomeRentSolution.MS_Pagos.dto.PagoCreacionEvento;
 import com.HomeRentSolution.MS_Pagos.dto.PagoResponseDTO;
+import com.HomeRentSolution.MS_Pagos.dto.PagoWebpayResponse;
 import com.HomeRentSolution.MS_Pagos.dto.ReservaDTO;
 import com.HomeRentSolution.MS_Pagos.exception.PagoNoEncontradoException;
+import com.HomeRentSolution.MS_Pagos.exception.WebpayException;
 import com.HomeRentSolution.MS_Pagos.model.EstadoPago;
 import com.HomeRentSolution.MS_Pagos.model.Pago;
 import com.HomeRentSolution.MS_Pagos.repository.PagoRepository;
-import lombok.extern.slf4j.Slf4j;
 import feign.FeignException;
+import lombok.extern.slf4j.Slf4j;
 import org.springframework.amqp.rabbit.core.RabbitTemplate;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
-import org.springframework.transaction.annotation.Transactional;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
 
+import java.io.IOException;
 import java.math.BigDecimal;
+import java.math.RoundingMode;
 import java.time.LocalDateTime;
 import java.util.List;
-import java.util.Map;
-
-import org.springframework.beans.factory.annotation.Autowired;
+import java.util.Optional;
 
 @Service
 @Slf4j
@@ -34,58 +39,50 @@ public class PagoService {
     private final PagoRepository pagoRepository;
     private final RabbitTemplate rabbitTemplate;
     private final ReservaClient reservaClient;
-
-    @Value("${ms.reservas.validacion-habilitada:true}")
-    private boolean validacionReservaHabilitada;
-
-    @Value("${spring.rabbitmq.publicacion-habilitada:false}")
-    private boolean publicacionRabbitHabilitada;
+    private final WebpayPlus.Transaction webpay;
+    private final String urlRetorno;  // a dónde vuelve el navegador después del formulario de Webpay
+    private final String urlFrontend; // página del frontend que muestra el resultado
 
     @Autowired
-    public PagoService(PagoRepository pagoRepository, RabbitTemplate rabbitTemplate, ReservaClient reservaClient) {
+    public PagoService(PagoRepository pagoRepository, RabbitTemplate rabbitTemplate, ReservaClient reservaClient,
+                       WebpayPlus.Transaction webpay,
+                       @Value("${webpay.url-retorno}") String urlRetorno,
+                       @Value("${webpay.url-frontend}") String urlFrontend) {
         this.pagoRepository = pagoRepository;
         this.rabbitTemplate = rabbitTemplate;
         this.reservaClient = reservaClient;
+        this.webpay = webpay;
+        this.urlRetorno = urlRetorno;
+        this.urlFrontend = urlFrontend;
     }
+
+    // ─── CREAR: al recibir reserva.creada (o por Feign, si RabbitMQ no está) ─────────────
 
     @Transactional
     public PagoResponseDTO crearPago(ReservaDTO request) {
-        if (validacionReservaHabilitada) {
-            validarReservaRemota(request);
-        } else {
-            log.warn("Validación remota de reserva DESHABILITADA (perfil sin ms-reservas disponible)");
+        // Si el mismo aviso llega dos veces, se devuelve el pago que ya existe
+        Optional<Pago> existente = pagoRepository.findByIdReserva(request.getIdReserva());
+        if (existente.isPresent()) {
+            log.info("La reserva {} ya tenía su pago (ID {}): no se crea otro",
+                    request.getIdReserva(), existente.get().getIdPago());
+            return toResponse(existente.get());
         }
+        validarReservaRemota(request);
 
         Pago nuevoPago = new Pago();
         nuevoPago.setIdReserva(request.getIdReserva());
         nuevoPago.setIdPropiedad(request.getIdPropiedad());
         nuevoPago.setIdInquilino(request.getIdInquilino());
-        nuevoPago.setMontoTotal(request.getMontoTotal());
+        nuevoPago.setMontoTotal(request.getMontoTotal() != null ? request.getMontoTotal() : BigDecimal.ZERO);
         nuevoPago.setMontoPagado(BigDecimal.ZERO);
-        nuevoPago.setFechaVencimiento(LocalDateTime.now().plusDays(3));
-        nuevoPago.setFechaPago(null);
+        nuevoPago.setFechaVencimiento(request.getFechaVencimiento() != null
+                ? request.getFechaVencimiento() : LocalDateTime.now().plusDays(3));
         nuevoPago.setEstadoPago(EstadoPago.PENDIENTE);
-
         pagoRepository.save(nuevoPago);
 
-        if (publicacionRabbitHabilitada) {
-            PagoCreacionEvento evento = new PagoCreacionEvento(
-                    request.getIdReserva(),
-                    request.getIdPropiedad(),
-                    request.getIdInquilino(),
-                    request.getMontoTotal()
-            );
-            rabbitTemplate.convertAndSend(AppConfig.PAGOS_EXCHANGE, AppConfig.ROUTING_CREADO, evento);
-            log.info("[RabbitMQ] Mensaje enviado al exchange de pagos para la Reserva: {}", request.getIdReserva());
-        } else {
-            log.warn("Publicación en RabbitMQ DESHABILITADA (perfil sin RabbitMQ disponible)");
-        }
-
-        PagoResponseDTO response = new PagoResponseDTO();
-        response.setIdPago(nuevoPago.getIdPago());
-        response.setEstadoPago(nuevoPago.getEstadoPago());
-
-        return response;
+        publicar(AppConfig.ROUTING_CREADO, new PagoCreacionEvento(
+                request.getIdReserva(), request.getIdPropiedad(), request.getIdInquilino(), nuevoPago.getMontoTotal()));
+        return toResponse(nuevoPago);
     }
 
     private void validarReservaRemota(ReservaDTO request) {
@@ -102,23 +99,217 @@ public class PagoService {
         }
     }
 
+    // ─── CANCELAR: al recibir reserva.cancelada (o por Feign, si RabbitMQ no está) ───────
+
     @Transactional
-    public void cancelarPago(ReservaDTO request) {
-        Pago pagoExistente = pagoRepository.findByIdReserva(request.getIdReserva())
-                .orElseThrow(() -> new PagoNoEncontradoException("No se encontró el pago para la reserva ID: " + request.getIdReserva()));
+    public void cancelarPorReserva(Long idReserva, BigDecimal montoReembolso) {
+        Optional<Pago> encontrado = pagoRepository.findByIdReserva(idReserva);
+        if (encontrado.isEmpty()) {
+            // No se lanza error: así RabbitMQ no reintenta el mensaje sin fin
+            log.warn("La reserva {} se canceló, pero no tenía pago registrado", idReserva);
+            return;
+        }
+        Pago pago = encontrado.get();
+        if (pago.getEstadoPago() == EstadoPago.CANCELADO) {
+            log.info("El pago de la reserva {} ya estaba cancelado", idReserva);
+            return;
+        }
+        // Solo se devuelve dinero si el pago se había hecho, y nunca más de lo pagado
+        BigDecimal reembolso = BigDecimal.ZERO;
+        if (pago.getEstadoPago() == EstadoPago.PAGADO && montoReembolso != null) {
+            reembolso = montoReembolso.min(pago.getMontoPagado());
+        }
+        pago.setEstadoPago(EstadoPago.CANCELADO);
+        pago.setMontoReembolso(reembolso);
+        pagoRepository.save(pago);
+        log.info("Pago de la reserva {} cancelado; reembolso: {}", idReserva, reembolso);
 
-        pagoExistente.setEstadoPago(EstadoPago.CANCELADO);
-        pagoRepository.save(pagoExistente);
+        publicar(AppConfig.ROUTING_ELIMINADO, new PagoCancelacionEvento(
+                idReserva, pago.getIdPropiedad(), pago.getIdInquilino(), reembolso));
+    }
 
+    // ─── CONFIRMAR A MANO: MS-Reservas lo llama cuando el administrador confirma la reserva ─
 
-        PagoCancelacionEvento evento = new PagoCancelacionEvento(
-                request.getIdReserva(),
-                pagoExistente.getIdPropiedad(),
-                pagoExistente.getIdInquilino(),
-                pagoExistente.getMontoReembolso()
-        );
-        rabbitTemplate.convertAndSend(AppConfig.PAGOS_EXCHANGE, AppConfig.ROUTING_ELIMINADO, evento);
-        log.info("[RabbitMQ] Mensaje de cancelación enviado para la Reserva: {}", request.getIdReserva());
+    @Transactional
+    public void confirmarPago(Long idReserva) {
+        Pago pago = pagoRepository.findByIdReserva(idReserva)
+                .orElseThrow(() -> new PagoNoEncontradoException("No se encontró el pago para la reserva ID: " + idReserva));
+        if (pago.getEstadoPago() == EstadoPago.PAGADO) {
+            log.info("El pago de la reserva {} ya estaba pagado (Webpay)", idReserva);
+            return;
+        }
+        pago.setEstadoPago(EstadoPago.PAGADO);
+        pago.setMontoPagado(pago.getMontoTotal());
+        pago.setFechaPago(LocalDateTime.now());
+        pagoRepository.save(pago);
+        log.info("Pago confirmado para la Reserva: {}", idReserva);
+    }
+
+    // ─── WEBPAY 1: el inquilino pide pagar una reserva ────────────────────────────────────
+
+    @Transactional
+    public PagoWebpayResponse iniciarPagoWebpay(Long idReserva, String rol, String correo) {
+        if (idReserva == null) {
+            throw new IllegalArgumentException("Indica la reserva que quieres pagar");
+        }
+        ReservaDTO reserva = buscarReservaDelInquilino(idReserva, rol, correo);
+        if (!"PENDIENTE".equals(reserva.getEstadoReserva())) {
+            throw new IllegalArgumentException("Solo se pueden pagar reservas pendientes");
+        }
+        if (reserva.getFechaLimitesPago() != null && LocalDateTime.now().isAfter(reserva.getFechaLimitesPago())) {
+            throw new IllegalArgumentException("La reserva venció su plazo de pago");
+        }
+        // El monto lo fija la reserva, nunca el navegador. En pesos chilenos, sin decimales.
+        BigDecimal monto = reserva.getMontoTotal() == null ? BigDecimal.ZERO
+                : reserva.getMontoTotal().setScale(0, RoundingMode.HALF_UP);
+        if (monto.signum() <= 0) {
+            throw new IllegalArgumentException("La reserva no tiene un total para pagar");
+        }
+
+        Pago pago = pagoRepository.findByIdReserva(idReserva).orElseGet(() -> pagoNuevo(reserva));
+        if (pago.getEstadoPago() == EstadoPago.PAGADO) {
+            throw new IllegalArgumentException("Esta reserva ya está pagada");
+        }
+        if (pago.getEstadoPago() == EstadoPago.CANCELADO) {
+            throw new IllegalArgumentException("El pago de esta reserva fue cancelado");
+        }
+
+        // Una orden de compra nueva por intento (máximo 26 caracteres)
+        String ordenCompra = "HRS-" + idReserva + "-" + (System.currentTimeMillis() % 1_000_000_000L);
+        try {
+            WebpayPlusTransactionCreateResponse respuesta =
+                    webpay.create(ordenCompra, "reserva-" + idReserva, monto.doubleValue(), urlRetorno);
+            pago.setMontoTotal(monto);
+            pago.setOrdenCompra(ordenCompra);
+            pago.setTokenPasarela(respuesta.getToken());
+            pago.setEstadoPago(EstadoPago.PENDIENTE); // un intento rechazado vuelve a quedar pendiente
+            pagoRepository.save(pago);
+            log.info("[Webpay] Transacción creada para la reserva {} por {} (orden {})", idReserva, monto, ordenCompra);
+            return new PagoWebpayResponse(respuesta.getUrl(), respuesta.getToken());
+        } catch (IOException | TransactionCreateException e) {
+            log.error("[Webpay] No se pudo crear la transacción de la reserva {}: {}", idReserva, e.getMessage());
+            throw new WebpayException("No se pudo iniciar el pago en Webpay. Intenta nuevamente.", e);
+        }
+    }
+
+    // MS-Reservas responde 403 si un inquilino pide una reserva que no es suya
+    private ReservaDTO buscarReservaDelInquilino(Long idReserva, String rol, String correo) {
+        try {
+            return reservaClient.buscarReservaDeUsuario(idReserva, rol, correo);
+        } catch (FeignException.Forbidden e) {
+            throw new IllegalArgumentException("Solo puedes pagar tus propias reservas");
+        } catch (FeignException.NotFound e) {
+            throw new IllegalArgumentException("La reserva no existe");
+        } catch (FeignException e) {
+            throw new IllegalStateException("MS-Reservas no está disponible. Intenta nuevamente.", e);
+        }
+    }
+
+    // Por si la reserva aún no tenía pago (por ejemplo, una creada antes de que existiera MS-Pagos)
+    private Pago pagoNuevo(ReservaDTO reserva) {
+        Pago pago = new Pago();
+        pago.setIdReserva(reserva.getIdReserva());
+        pago.setIdPropiedad(reserva.getIdPropiedad());
+        pago.setIdInquilino(reserva.getIdInquilino());
+        pago.setMontoTotal(reserva.getMontoTotal());
+        pago.setMontoPagado(BigDecimal.ZERO);
+        pago.setFechaVencimiento(reserva.getFechaLimitesPago() != null
+                ? reserva.getFechaLimitesPago() : LocalDateTime.now().plusDays(3));
+        pago.setEstadoPago(EstadoPago.PENDIENTE);
+        return pago;
+    }
+
+    // ─── WEBPAY 2: Transbank devuelve al navegador ────────────────────────────────────────
+    // Devuelve la dirección del frontend a la que se redirige al inquilino. Transbank envía:
+    //  - token_ws: el inquilino completó el formulario → hay que confirmar (commit) la transacción
+    //  - TBK_TOKEN (sin token_ws): anuló el pago en el formulario
+    //  - solo TBK_ORDEN_COMPRA: se acabó el tiempo para pagar
+    //  - token_ws y TBK_TOKEN: hubo un error en el formulario
+
+    public String procesarRetornoWebpay(String tokenWs, String tbkToken, String tbkOrdenCompra) {
+        if (tokenWs != null && tbkToken == null) {
+            return confirmarConWebpay(tokenWs);
+        }
+        Optional<Pago> pago = tbkToken != null
+                ? pagoRepository.findByTokenPasarela(tbkToken)
+                : Optional.ofNullable(tbkOrdenCompra).flatMap(pagoRepository::findByOrdenCompra);
+        Long idReserva = pago.map(Pago::getIdReserva).orElse(null);
+        if (tokenWs != null) {
+            log.warn("[Webpay] Error en el formulario de pago (reserva {})", idReserva);
+            return urlResultado("error", idReserva);
+        }
+        // Anulado o sin tiempo: el pago sigue pendiente y se puede volver a intentar
+        log.info("[Webpay] Pago anulado o sin terminar (reserva {})", idReserva);
+        return urlResultado("anulado", idReserva);
+    }
+
+    // Sin @Transactional: el pago queda guardado antes de avisar a MS-Reservas, que a su vez
+    // llama a confirmarPago(...) y lo encuentra ya pagado
+    private String confirmarConWebpay(String tokenWs) {
+        Pago pago = pagoRepository.findByTokenPasarela(tokenWs).orElse(null);
+        if (pago == null) {
+            log.warn("[Webpay] Volvió un token que no corresponde a ningún pago");
+            return urlResultado("error", null);
+        }
+        if (pago.getEstadoPago() == EstadoPago.PAGADO) {
+            return urlResultado("aprobado", pago.getIdReserva()); // recargó la página: no se confirma dos veces
+        }
+        try {
+            WebpayPlusTransactionCommitResponse respuesta = webpay.commit(tokenWs);
+            if ("AUTHORIZED".equals(respuesta.getStatus()) && respuesta.getResponseCode() == 0) {
+                pago.setEstadoPago(EstadoPago.PAGADO);
+                pago.setMontoPagado(BigDecimal.valueOf(respuesta.getAmount()));
+                pago.setFechaPago(LocalDateTime.now());
+                pago.setCodigoAutorizacion(respuesta.getAuthorizationCode());
+                pago.setUltimosDigitosTarjeta(respuesta.getCardDetail() != null
+                        ? respuesta.getCardDetail().getCardNumber() : null);
+                pagoRepository.save(pago);
+                log.info("[Webpay] Pago aprobado para la reserva {} (autorización {})",
+                        pago.getIdReserva(), respuesta.getAuthorizationCode());
+                confirmarReservaRemota(pago.getIdReserva());
+                return urlResultado("aprobado", pago.getIdReserva());
+            }
+            pago.setEstadoPago(EstadoPago.RECHAZADO);
+            pagoRepository.save(pago);
+            log.info("[Webpay] Pago rechazado para la reserva {} (código {})", pago.getIdReserva(), respuesta.getResponseCode());
+            return urlResultado("rechazado", pago.getIdReserva());
+        } catch (IOException | TransactionCommitException e) {
+            log.error("[Webpay] No se pudo confirmar el pago de la reserva {}: {}", pago.getIdReserva(), e.getMessage());
+            return urlResultado("error", pago.getIdReserva());
+        }
+    }
+
+    private void confirmarReservaRemota(Long idReserva) {
+        try {
+            reservaClient.confirmarReserva(idReserva);
+        } catch (FeignException e) {
+            // El dinero ya se cobró: el pago queda aprobado y el administrador puede confirmar la reserva
+            log.error("El pago de la reserva {} quedó aprobado, pero MS-Reservas no la confirmó: HTTP {}",
+                    idReserva, e.status());
+        }
+    }
+
+    private String urlResultado(String estado, Long idReserva) {
+        return urlFrontend + "/pago/resultado?estado=" + estado + (idReserva != null ? "&reserva=" + idReserva : "");
+    }
+
+    // ─── CONSULTAS ──────────────────────────────────────────────────────────────────────
+
+    public Optional<Pago> obtenerPorReserva(Long idReserva) {
+        return pagoRepository.findByIdReserva(idReserva);
+    }
+
+    public Pago obtenerEntidadPorId(Long idPago) {
+        return pagoRepository.findByIdPago(idPago)
+                .orElseThrow(() -> new PagoNoEncontradoException(idPago));
+    }
+
+    public List<Pago> obtenerTodos() {
+        return pagoRepository.findAll();
+    }
+
+    public List<Pago> obtenerPorInquilino(Long idInquilino) {
+        return pagoRepository.findByIdInquilino(idInquilino);
     }
 
     @Transactional
@@ -129,78 +320,32 @@ public class PagoService {
         log.info("Pago eliminado físicamente de la base de datos: ID {}", id);
     }
 
+    // ─── AUXILIARES ─────────────────────────────────────────────────────────────────────
 
-    public Pago obtenerEntidadPorId(Long idPago) {
-        return pagoRepository.findByIdPago(idPago)
-                .orElseThrow(() -> new PagoNoEncontradoException(idPago));
-    }
-	public List<Pago> obtenerTodos() {
-    return pagoRepository.findAll();
-}
-
-    @Transactional
-    public void confirmarPago(Long idReserva) {
-        Pago pagoExistente = pagoRepository.findByIdReserva(idReserva)
-                .orElseThrow(() -> new PagoNoEncontradoException("No se encontró el pago para la reserva ID: " + idReserva));
-
-        pagoExistente.setEstadoPago(EstadoPago.PAGADO);
-        pagoExistente.setMontoPagado(pagoExistente.getMontoTotal());
-        pagoExistente.setFechaPago(LocalDateTime.now());
-
-        pagoRepository.save(pagoExistente);
-        log.info("Pago confirmado para la Reserva: {}", idReserva);
-    }
-
-	public List<Pago> obtenerPorInquilino(Long idInquilino) {
-    return pagoRepository.findByIdInquilino(idInquilino);
-	}
-
-    // PROCESAR PAGO
-    public Map<String, String> procesarPago(Long ordenId, double monto) throws Exception {
-        // 1. Guardamos en BD como PENDIENTE
-        Pago pago = new Pago();
-        pago.setIdPago(ordenId);
-        pago.setMontoTotal(BigDecimal.valueOf(monto));
-        pago.setEstadoPago(EstadoPago.valueOf("PENDIENTE"));
-        pago = pagoRepository.save(pago);
-
-        // 2. Parámetros que exige Transbank
-        String buyOrder = "ORDEN-" + pago.getIdPago(); // Máximo 26 caracteres
-        String sessionId = "SESION-" + ordenId;
-        String returnUrl = "http://localhost:8080/api/pagos/confirmar"; // A dónde vuelve el usuario tras pagar
-
-        // 3. Llamamos a Transbank (Modo pruebas por defecto)
-        WebpayPlus.Transaction tx = new WebpayPlus.Transaction();
-        WebpayPlusTransactionCreateResponse response = tx.create(buyOrder, sessionId, monto, returnUrl);
-
-        // 4. Guardamos el token que nos dio Transbank para reconocer el pago a la vuelta
-        pago.setTokenPasarela(response.getToken());
-        pagoRepository.save(pago);
-
-        // 5. Devolvemos la URL y el Token al frontend para que redirija al usuario a Webpay/BancoEstado
-        return Map.of(
-                "url", response.getUrl(),
-                "token", response.getToken()
-        );
-    }
-
-    // CONFIRMAR EL PAGO (Cuando el usuario vuelve de BancoEstado)
-    public Pago confirmarPago(String tokenWs) throws Exception {
-        // 1. Buscamos el pago en nuestra BD usando el token
-        Pago pago = pagoRepository.findByTokenPasarela(tokenWs)
-                .orElseThrow(() -> new RuntimeException("Pago no encontrado"));
-
-        // 2. Le pedimos a Transbank que confirme la transacción (commit)
-        WebpayPlus.Transaction tx = new WebpayPlus.Transaction();
-        WebpayPlusTransactionCommitResponse response = tx.commit(tokenWs);
-
-        // 3. Revisamos si el banco aprobó (responseCode == 0 significa APROBADO en Transbank)
-        if ("AUTHORIZED".equals(response.getStatus()) && response.getResponseCode() == 0) {
-            pago.setEstadoPago(EstadoPago.valueOf("PAGADO"));
-        } else {
-            pago.setEstadoPago(EstadoPago.valueOf("RECHAZADO"));
+    // Si RabbitMQ no está, el pago se guarda igual y solo se registra el aviso
+    private void publicar(String routingKey, Object evento) {
+        try {
+            rabbitTemplate.convertAndSend(AppConfig.PAGOS_EXCHANGE, routingKey, evento);
+            log.info("[RabbitMQ] Evento {} publicado", routingKey);
+        } catch (Exception ex) {
+            log.warn("[RabbitMQ] No se pudo publicar {}. Motivo: {}", routingKey, ex.getMessage());
         }
+    }
 
-        return pagoRepository.save(pago);
+    public PagoResponseDTO toResponse(Pago pago) {
+        PagoResponseDTO dto = new PagoResponseDTO();
+        dto.setIdPago(pago.getIdPago());
+        dto.setIdReserva(pago.getIdReserva());
+        dto.setIdPropiedad(pago.getIdPropiedad());
+        dto.setIdInquilino(pago.getIdInquilino());
+        dto.setMontoTotal(pago.getMontoTotal());
+        dto.setMontoPagado(pago.getMontoPagado());
+        dto.setMontoReembolso(pago.getMontoReembolso());
+        dto.setFechaPago(pago.getFechaPago());
+        dto.setFechaVencimiento(pago.getFechaVencimiento());
+        dto.setEstadoPago(pago.getEstadoPago());
+        dto.setCodigoAutorizacion(pago.getCodigoAutorizacion());
+        dto.setUltimosDigitosTarjeta(pago.getUltimosDigitosTarjeta());
+        return dto;
     }
 }

@@ -29,6 +29,7 @@ public class PagoListeners {
     @RabbitListener(queues = "pagos.reserva-cancelada.queue")
     public void recibirReservaCancelada(ReservaDTO evento) {
         log.info("[RabbitMQ] MS-Pagos recibió orden de cancelación para la Reserva ID: {}", evento.getIdReserva());
-        pagoService.eliminarPago(evento.getIdReserva());
+        // Se cancela el pago de esa reserva (con su reembolso, si ya estaba pagado)
+        pagoService.cancelarPorReserva(evento.getIdReserva(), evento.getMontoReembolso());
     }
 }
