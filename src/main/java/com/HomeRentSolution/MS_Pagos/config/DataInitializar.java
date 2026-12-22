@@ -10,11 +10,12 @@ import java.math.BigDecimal;
 import java.time.LocalDateTime;
 import org.springframework.beans.factory.annotation.Autowired;
 
+// Un pago por cada reserva de ejemplo de MS-Reservas, en el estado que le corresponde:
+// la 1 está pendiente, la 2 confirmada (pagada) y la 3 cancelada antes de pagar.
 @Component
 public class DataInitializar implements CommandLineRunner {
 
     private final PagoRepository pagoRepository;
-
 
     @Autowired
     public DataInitializar(PagoRepository pagoRepository) {
@@ -23,18 +24,36 @@ public class DataInitializar implements CommandLineRunner {
 
     @Override
     public void run(String... args) {
-        if (pagoRepository.count() == 0) {
-            Pago pago1 = new Pago();
-            pago1.setIdReserva(1L);
-            pago1.setIdPropiedad(1L);
-            pago1.setIdInquilino(1L);
-            pago1.setMontoTotal(new BigDecimal("500000"));
-            pago1.setMontoPagado(BigDecimal.ZERO);
-            pago1.setEstadoPago(EstadoPago.PENDIENTE);
-            pago1.setFechaPago(null);
-            pago1.setFechaVencimiento(LocalDateTime.now().plusDays(3));
-
-            pagoRepository.save(pago1);
+        if (pagoRepository.count() > 0) {
+            return;
         }
+        LocalDateTime ahora = LocalDateTime.now();
+
+        Pago pendiente = crear(1L, 1L, 1L, "500000", EstadoPago.PENDIENTE, ahora.plusDays(3));
+        pagoRepository.save(pendiente);
+
+        Pago pagado = crear(2L, 2L, 1L, "750000", EstadoPago.PAGADO, ahora.minusDays(2));
+        pagado.setMontoPagado(new BigDecimal("750000"));
+        pagado.setFechaPago(ahora.minusDays(4));
+        pagado.setCodigoAutorizacion("1213");
+        pagado.setUltimosDigitosTarjeta("6623");
+        pagoRepository.save(pagado);
+
+        Pago cancelado = crear(3L, 3L, 2L, "300000", EstadoPago.CANCELADO, ahora.minusDays(7));
+        pagoRepository.save(cancelado);
+    }
+
+    private Pago crear(Long idReserva, Long idPropiedad, Long idInquilino, String monto,
+                       EstadoPago estado, LocalDateTime vencimiento) {
+        Pago pago = new Pago();
+        pago.setIdReserva(idReserva);
+        pago.setIdPropiedad(idPropiedad);
+        pago.setIdInquilino(idInquilino);
+        pago.setMontoTotal(new BigDecimal(monto));
+        pago.setMontoPagado(BigDecimal.ZERO);
+        pago.setMontoReembolso(BigDecimal.ZERO);
+        pago.setEstadoPago(estado);
+        pago.setFechaVencimiento(vencimiento);
+        return pago;
     }
 }
