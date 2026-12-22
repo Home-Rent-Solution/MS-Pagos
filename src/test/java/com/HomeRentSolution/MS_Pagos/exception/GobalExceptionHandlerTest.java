@@ -57,6 +57,24 @@ class GobalExceptionHandlerTest {
     }
 
     @Test
+    void errorDeWebpayRetorna502ConElMensaje() {
+        ResponseEntity<ErrorResponse> response = handler.handleWebpay(
+                new WebpayException("No se pudo iniciar el pago en Webpay. Intenta nuevamente.", new RuntimeException()));
+
+        assertEquals(HttpStatus.BAD_GATEWAY, response.getStatusCode());
+        assertEquals("No se pudo iniciar el pago en Webpay. Intenta nuevamente.", response.getBody().getMensaje());
+    }
+
+    @Test
+    void servicioNoDisponibleRetorna503() {
+        ResponseEntity<ErrorResponse> response =
+                handler.handleIllegalState(new IllegalStateException("MS-Reservas no está disponible"));
+
+        assertEquals(HttpStatus.SERVICE_UNAVAILABLE, response.getStatusCode());
+        assertEquals("MS-Reservas no está disponible", response.getBody().getMensaje());
+    }
+
+    @Test
     void excepcionGeneralRetorna500SinExponerDetalle() {
         ResponseEntity<ErrorResponse> response =
                 handler.handleGeneral(new Exception("detalle interno"));

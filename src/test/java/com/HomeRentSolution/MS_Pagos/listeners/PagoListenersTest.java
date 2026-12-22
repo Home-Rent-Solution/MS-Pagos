@@ -33,9 +33,10 @@ class PagoListenersTest {
     void procesaEventoDeReservaCancelada() {
         ReservaDTO evento = new ReservaDTO();
         evento.setIdReserva(10L);
+        evento.setMontoReembolso(new java.math.BigDecimal("50000"));
 
         listeners.recibirReservaCancelada(evento);
 
-        verify(pagoService).eliminarPago(10L);
+        verify(pagoService).cancelarPorReserva(10L, new java.math.BigDecimal("50000"));
     }
 }

@@ -1,11 +1,13 @@
 package com.HomeRentSolution.MS_Pagos.controller;
 
-import com.HomeRentSolution.MS_Pagos.service.PagoService;
 import com.HomeRentSolution.MS_Pagos.assemblers.PagoAssembler;
+import com.HomeRentSolution.MS_Pagos.dto.IniciarPagoRequest;
 import com.HomeRentSolution.MS_Pagos.dto.PagoResponseDTO;
+import com.HomeRentSolution.MS_Pagos.dto.PagoWebpayResponse;
 import com.HomeRentSolution.MS_Pagos.dto.ReservaDTO;
 import com.HomeRentSolution.MS_Pagos.model.EstadoPago;
 import com.HomeRentSolution.MS_Pagos.model.Pago;
+import com.HomeRentSolution.MS_Pagos.service.PagoService;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
@@ -18,6 +20,7 @@ import org.springframework.http.ResponseEntity;
 import java.math.BigDecimal;
 import java.time.LocalDateTime;
 import java.util.List;
+import java.util.Optional;
 
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.ArgumentMatchers.any;
@@ -55,12 +58,7 @@ public class PagoControllerTest {
         pagoResponseDTO = new PagoResponseDTO();
         pagoResponseDTO.setIdPago(1L);
         pagoResponseDTO.setIdReserva(1L);
-        pagoResponseDTO.setIdPropiedad(2L);
-        pagoResponseDTO.setIdInquilino(3L);
-        pagoResponseDTO.setMontoTotal(new BigDecimal("100000"));
-        pagoResponseDTO.setMontoPagado(BigDecimal.ZERO);
         pagoResponseDTO.setEstadoPago(EstadoPago.PENDIENTE);
-        pagoResponseDTO.setFechaVencimiento(LocalDateTime.now().plusDays(3));
 
         reservaDTO = new ReservaDTO();
         reservaDTO.setIdReserva(1L);
@@ -69,7 +67,6 @@ public class PagoControllerTest {
         reservaDTO.setMontoTotal(new BigDecimal("100000"));
     }
 
-    // PRUEBA 1: crear pago devuelve 201 CREATED
     @Test
     void crearPago_debeRetornar201() {
         when(pagoServicios.crearPago(any(ReservaDTO.class))).thenReturn(pagoResponseDTO);
@@ -80,32 +77,38 @@ public class PagoControllerTest {
         verify(pagoServicios, times(1)).crearPago(any(ReservaDTO.class));
     }
 
-    // PRUEBA 2: obtener pago por ID devuelve el DTO completo
     @Test
-    void obtenerPorId_debeRetornarPagoCompleto() {
+    void obtenerPorId_debeRetornarElPago() {
         when(pagoServicios.obtenerEntidadPorId(1L)).thenReturn(pago);
+        when(pagoServicios.toResponse(pago)).thenReturn(pagoResponseDTO);
 
         ResponseEntity<PagoResponseDTO> respuesta = pagoController.obtenerPorId(1L);
 
         assertEquals(HttpStatus.OK, respuesta.getStatusCode());
-        assertNotNull(respuesta.getBody());
         assertEquals(1L, respuesta.getBody().getIdPago());
-        assertEquals(EstadoPago.PENDIENTE, respuesta.getBody().getEstadoPago());
     }
 
-    // PRUEBA 3: obtener pagos por inquilino devuelve lista
+    @Test
+    void obtenerPorReserva_devuelveElPagoOListaVacia() {
+        when(pagoServicios.obtenerPorReserva(1L)).thenReturn(Optional.of(pago));
+        when(pagoServicios.obtenerPorReserva(9L)).thenReturn(Optional.empty());
+        when(pagoServicios.toResponse(pago)).thenReturn(pagoResponseDTO);
+
+        assertEquals(1, pagoController.obtenerPorReserva(1L).getBody().size());
+        assertTrue(pagoController.obtenerPorReserva(9L).getBody().isEmpty());
+    }
+
     @Test
     void obtenerCuentaPorInquilino_debeRetornarLista() {
         when(pagoServicios.obtenerPorInquilino(3L)).thenReturn(List.of(pago));
+        when(pagoServicios.toResponse(pago)).thenReturn(pagoResponseDTO);
 
         ResponseEntity<List<PagoResponseDTO>> respuesta = pagoController.obtenerCuentaPorInquilino(3L);
 
         assertEquals(HttpStatus.OK, respuesta.getStatusCode());
-        assertFalse(respuesta.getBody().isEmpty());
         assertEquals(1, respuesta.getBody().size());
     }
 
-    // PRUEBA 4: obtener todos los pagos devuelve lista con HATEOAS
     @Test
     void buscarTodosLosPagos_debeRetornarListaConEnlaces() {
         when(pagoServicios.obtenerTodos()).thenReturn(List.of(pago));
@@ -118,7 +121,6 @@ public class PagoControllerTest {
         verify(assembler, times(1)).toModel(pago);
     }
 
-    // PRUEBA 5: eliminar pago devuelve 204 NO CONTENT
     @Test
     void eliminarPago_debeRetornar204() {
         doNothing().when(pagoServicios).eliminarPago(1L);
@@ -127,5 +129,39 @@ public class PagoControllerTest {
 
         assertEquals(HttpStatus.NO_CONTENT, respuesta.getStatusCode());
         verify(pagoServicios, times(1)).eliminarPago(1L);
+    }
+
+    @Test
+    void cancelarPago_pasaElReembolsoAlServicio() {
+        reservaDTO.setMontoReembolso(new BigDecimal("50000"));
+
+        ResponseEntity<Void> respuesta = pagoController.cancelarPago(1L, reservaDTO);
+
+        assertEquals(HttpStatus.NO_CONTENT, respuesta.getStatusCode());
+        verify(pagoServicios).cancelarPorReserva(1L, new BigDecimal("50000"));
+    }
+
+    @Test
+    void iniciarPagoWebpay_usaLaReservaYLaSesionDelGateway() {
+        when(pagoServicios.iniciarPagoWebpay(1L, "INQUILINO", "inquilino@duoc.cl"))
+                .thenReturn(new PagoWebpayResponse("https://webpay/init", "token-123"));
+
+        ResponseEntity<PagoWebpayResponse> respuesta =
+                pagoController.iniciarPagoWebpay(new IniciarPagoRequest(1L), "INQUILINO", "inquilino@duoc.cl");
+
+        assertEquals(HttpStatus.OK, respuesta.getStatusCode());
+        assertEquals("token-123", respuesta.getBody().getToken());
+    }
+
+    @Test
+    void retornoWebpay_redirigeAlFrontend() {
+        when(pagoServicios.procesarRetornoWebpay("token-123", null, null))
+                .thenReturn("http://localhost:5173/pago/resultado?estado=aprobado&reserva=1");
+
+        ResponseEntity<Void> respuesta = pagoController.retornoWebpay("token-123", null, null);
+
+        assertEquals(HttpStatus.FOUND, respuesta.getStatusCode());
+        assertEquals("http://localhost:5173/pago/resultado?estado=aprobado&reserva=1",
+                respuesta.getHeaders().getLocation().toString());
     }
 }
