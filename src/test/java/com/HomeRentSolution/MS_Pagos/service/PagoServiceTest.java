@@ -7,11 +7,13 @@ import cl.transbank.webpay.webpayplus.WebpayPlus;
 import cl.transbank.webpay.webpayplus.responses.WebpayPlusTransactionCommitResponse;
 import cl.transbank.webpay.webpayplus.responses.WebpayPlusTransactionCreateResponse;
 import com.HomeRentSolution.MS_Pagos.client.ReservaClient;
+import com.HomeRentSolution.MS_Pagos.client.SeguroClient;
 import com.HomeRentSolution.MS_Pagos.config.AppConfig;
 import com.HomeRentSolution.MS_Pagos.dto.PagoCancelacionEvento;
 import com.HomeRentSolution.MS_Pagos.dto.PagoResponseDTO;
 import com.HomeRentSolution.MS_Pagos.dto.PagoWebpayResponse;
 import com.HomeRentSolution.MS_Pagos.dto.ReservaDTO;
+import com.HomeRentSolution.MS_Pagos.dto.SeguroDTO;
 import com.HomeRentSolution.MS_Pagos.exception.PagoNoEncontradoException;
 import com.HomeRentSolution.MS_Pagos.exception.WebpayException;
 import com.HomeRentSolution.MS_Pagos.model.EstadoPago;
@@ -46,7 +48,7 @@ public class PagoServiceTest {
     private static final String URL_RETORNO = "http://localhost:8090/api/v1/pagos/webpay/retorno";
     private static final String URL_FRONTEND = "http://localhost:5173";
 
-    // @Mock crea objetos falsos: no usan base de datos, RabbitMQ, MS-Reservas ni Transbank reales
+    // @Mock crea objetos falsos: no usan base de datos, RabbitMQ, MS-Reservas, MS-Seguros ni Transbank reales
     @Mock
     private PagoRepository pagoRepository;
 
@@ -55,6 +57,10 @@ public class PagoServiceTest {
 
     @Mock
     private ReservaClient reservaClient;
+
+    // Sin configurar, un mock que devuelve List entrega una lista vacía: la reserva no tiene seguro
+    @Mock
+    private SeguroClient seguroClient;
 
     @Mock
     private WebpayPlus.Transaction webpay;
@@ -66,7 +72,7 @@ public class PagoServiceTest {
     // @BeforeEach se ejecuta antes de cada prueba: aquí se preparan los datos
     @BeforeEach
     void setUp() {
-        pagoService = new PagoService(pagoRepository, rabbitTemplate, reservaClient, webpay, URL_RETORNO, URL_FRONTEND);
+        pagoService = new PagoService(pagoRepository, rabbitTemplate, reservaClient, seguroClient, webpay, URL_RETORNO, URL_FRONTEND);
 
         reservaDTO = new ReservaDTO();
         reservaDTO.setIdReserva(1L);
@@ -243,7 +249,37 @@ public class PagoServiceTest {
         verify(webpay).create(startsWith("HRS-1-"), eq("reserva-1"), eq(100000.0), eq(URL_RETORNO));
         assertEquals("token-123", pago.getTokenPasarela());
         assertTrue(pago.getOrdenCompra().length() <= 26);
+        assertEquals(0, BigDecimal.ZERO.compareTo(pago.getMontoSeguro()));
         verify(pagoRepository).save(pago);
+    }
+
+    @Test
+    void iniciarPagoWebpay_conSeguro_sumaElSeguroAlMonto() throws Exception {
+        when(reservaClient.buscarReservaDeUsuario(1L, "INQUILINO", "inquilino@duoc.cl")).thenReturn(reservaDTO);
+        when(seguroClient.buscarPorReserva(1L)).thenReturn(List.of(new SeguroDTO(5L, 1L, "premium", 14000.0)));
+        when(pagoRepository.findByIdReserva(1L)).thenReturn(Optional.of(pago));
+        when(webpay.create(anyString(), anyString(), anyDouble(), anyString()))
+                .thenReturn(new WebpayPlusTransactionCreateResponse("token-123", "https://webpay/init"));
+
+        pagoService.iniciarPagoWebpay(1L, "INQUILINO", "inquilino@duoc.cl");
+
+        // 100.000 de la estadía + 14.000 del seguro
+        verify(webpay).create(startsWith("HRS-1-"), eq("reserva-1"), eq(114000.0), eq(URL_RETORNO));
+        assertEquals(0, new BigDecimal("114000").compareTo(pago.getMontoTotal()));
+        assertEquals(0, new BigDecimal("14000").compareTo(pago.getMontoSeguro()));
+    }
+
+    @Test
+    void iniciarPagoWebpay_siMsSegurosNoResponde_noIniciaElPago() {
+        when(reservaClient.buscarReservaDeUsuario(eq(1L), any(), any())).thenReturn(reservaDTO);
+        when(seguroClient.buscarPorReserva(1L)).thenThrow(mock(FeignException.class));
+
+        IllegalStateException error = assertThrows(IllegalStateException.class,
+                () -> pagoService.iniciarPagoWebpay(1L, "INQUILINO", "inquilino@duoc.cl"));
+
+        assertEquals("No se pudo consultar el seguro de la reserva. Intenta nuevamente.", error.getMessage());
+        verifyNoInteractions(webpay);
+        verify(pagoRepository, never()).save(any(Pago.class));
     }
 
     @Test
