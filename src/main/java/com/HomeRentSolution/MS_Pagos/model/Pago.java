@@ -5,6 +5,8 @@ import lombok.AllArgsConstructor;
 import lombok.Data;
 import lombok.NoArgsConstructor;
 import jakarta.persistence.Id;
+import org.hibernate.annotations.JdbcTypeCode;
+import org.hibernate.type.SqlTypes;
 
 import java.math.BigDecimal;
 import java.time.LocalDateTime;
@@ -41,7 +43,10 @@ public class Pago {
     @Column(nullable = false)
     private BigDecimal montoReembolso = BigDecimal.ZERO;
 
+    // Texto (VARCHAR) y no ENUM de MySQL: así se pueden agregar estados nuevos sin migrar la tabla
     @Enumerated(EnumType.STRING)
+    @JdbcTypeCode(SqlTypes.VARCHAR)
+    @Column(name = "estado_pago", length = 20)
     private EstadoPago estadoPago;
 
     @Column(nullable = true)
@@ -49,4 +54,16 @@ public class Pago {
 
     @Column(nullable = false)
     private LocalDateTime fechaVencimiento;
+
+    // Orden de compra enviada a Webpay (una nueva por cada intento de pago)
+    @Column(name = "orden_compra", length = 26)
+    private String ordenCompra;
+
+    // Código de autorización que entrega Transbank cuando aprueba el pago
+    @Column(name = "codigo_autorizacion")
+    private String codigoAutorizacion;
+
+    // Últimos 4 dígitos de la tarjeta: Transbank nunca entrega el número completo
+    @Column(name = "ultimos_digitos_tarjeta", length = 4)
+    private String ultimosDigitosTarjeta;
 }

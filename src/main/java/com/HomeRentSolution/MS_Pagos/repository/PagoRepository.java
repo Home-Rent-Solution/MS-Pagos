@@ -12,4 +12,5 @@ public interface PagoRepository extends JpaRepository<Pago, Long> {
     List<Pago> findByIdInquilino(Long idInquilino);
     Optional<Pago> findByIdReserva(Long idReserva);
     Optional<Pago> findByTokenPasarela(String tokenPasarela);
+    Optional<Pago> findByOrdenCompra(String ordenCompra);
 }
