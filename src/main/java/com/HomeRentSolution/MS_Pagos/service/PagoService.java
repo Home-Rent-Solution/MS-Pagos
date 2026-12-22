@@ -6,12 +6,14 @@ import cl.transbank.webpay.webpayplus.WebpayPlus;
 import cl.transbank.webpay.webpayplus.responses.WebpayPlusTransactionCommitResponse;
 import cl.transbank.webpay.webpayplus.responses.WebpayPlusTransactionCreateResponse;
 import com.HomeRentSolution.MS_Pagos.client.ReservaClient;
+import com.HomeRentSolution.MS_Pagos.client.SeguroClient;
 import com.HomeRentSolution.MS_Pagos.config.AppConfig;
 import com.HomeRentSolution.MS_Pagos.dto.PagoCancelacionEvento;
 import com.HomeRentSolution.MS_Pagos.dto.PagoCreacionEvento;
 import com.HomeRentSolution.MS_Pagos.dto.PagoResponseDTO;
 import com.HomeRentSolution.MS_Pagos.dto.PagoWebpayResponse;
 import com.HomeRentSolution.MS_Pagos.dto.ReservaDTO;
+import com.HomeRentSolution.MS_Pagos.dto.SeguroDTO;
 import com.HomeRentSolution.MS_Pagos.exception.PagoNoEncontradoException;
 import com.HomeRentSolution.MS_Pagos.exception.WebpayException;
 import com.HomeRentSolution.MS_Pagos.model.EstadoPago;
@@ -30,6 +32,7 @@ import java.math.BigDecimal;
 import java.math.RoundingMode;
 import java.time.LocalDateTime;
 import java.util.List;
+import java.util.Objects;
 import java.util.Optional;
 
 @Service
@@ -39,18 +42,20 @@ public class PagoService {
     private final PagoRepository pagoRepository;
     private final RabbitTemplate rabbitTemplate;
     private final ReservaClient reservaClient;
+    private final SeguroClient seguroClient;
     private final WebpayPlus.Transaction webpay;
     private final String urlRetorno;  // a dónde vuelve el navegador después del formulario de Webpay
     private final String urlFrontend; // página del frontend que muestra el resultado
 
     @Autowired
     public PagoService(PagoRepository pagoRepository, RabbitTemplate rabbitTemplate, ReservaClient reservaClient,
-                       WebpayPlus.Transaction webpay,
+                       SeguroClient seguroClient, WebpayPlus.Transaction webpay,
                        @Value("${webpay.url-retorno}") String urlRetorno,
                        @Value("${webpay.url-frontend}") String urlFrontend) {
         this.pagoRepository = pagoRepository;
         this.rabbitTemplate = rabbitTemplate;
         this.reservaClient = reservaClient;
+        this.seguroClient = seguroClient;
         this.webpay = webpay;
         this.urlRetorno = urlRetorno;
         this.urlFrontend = urlFrontend;
@@ -159,12 +164,14 @@ public class PagoService {
         if (reserva.getFechaLimitesPago() != null && LocalDateTime.now().isAfter(reserva.getFechaLimitesPago())) {
             throw new IllegalArgumentException("La reserva venció su plazo de pago");
         }
-        // El monto lo fija la reserva, nunca el navegador. En pesos chilenos, sin decimales.
-        BigDecimal monto = reserva.getMontoTotal() == null ? BigDecimal.ZERO
+        // El monto lo fijan la reserva y su seguro, nunca el navegador. En pesos chilenos, sin decimales.
+        BigDecimal estadia = reserva.getMontoTotal() == null ? BigDecimal.ZERO
                 : reserva.getMontoTotal().setScale(0, RoundingMode.HALF_UP);
-        if (monto.signum() <= 0) {
+        if (estadia.signum() <= 0) {
             throw new IllegalArgumentException("La reserva no tiene un total para pagar");
         }
+        BigDecimal seguro = precioDelSeguro(idReserva);
+        BigDecimal monto = estadia.add(seguro);
 
         Pago pago = pagoRepository.findByIdReserva(idReserva).orElseGet(() -> pagoNuevo(reserva));
         if (pago.getEstadoPago() == EstadoPago.PAGADO) {
@@ -180,6 +187,7 @@ public class PagoService {
             WebpayPlusTransactionCreateResponse respuesta =
                     webpay.create(ordenCompra, "reserva-" + idReserva, monto.doubleValue(), urlRetorno);
             pago.setMontoTotal(monto);
+            pago.setMontoSeguro(seguro);
             pago.setOrdenCompra(ordenCompra);
             pago.setTokenPasarela(respuesta.getToken());
             pago.setEstadoPago(EstadoPago.PENDIENTE); // un intento rechazado vuelve a quedar pendiente
@@ -332,6 +340,26 @@ public class PagoService {
         }
     }
 
+    // Precio del seguro de estadía de la reserva (0 si no tiene). Si MS-Seguros no responde, no se
+    // inicia el pago: cobrar sin el seguro dejaría la reserva con un seguro impago.
+    private BigDecimal precioDelSeguro(Long idReserva) {
+        List<SeguroDTO> seguros;
+        try {
+            seguros = seguroClient.buscarPorReserva(idReserva);
+        } catch (FeignException e) {
+            throw new IllegalStateException("No se pudo consultar el seguro de la reserva. Intenta nuevamente.");
+        }
+        if (seguros == null) {
+            return BigDecimal.ZERO;
+        }
+        return seguros.stream()
+                .map(SeguroDTO::getPrecio)
+                .filter(Objects::nonNull)
+                .map(BigDecimal::valueOf)
+                .reduce(BigDecimal.ZERO, BigDecimal::add)
+                .setScale(0, RoundingMode.HALF_UP);
+    }
+
     public PagoResponseDTO toResponse(Pago pago) {
         PagoResponseDTO dto = new PagoResponseDTO();
         dto.setIdPago(pago.getIdPago());
@@ -339,6 +367,7 @@ public class PagoService {
         dto.setIdPropiedad(pago.getIdPropiedad());
         dto.setIdInquilino(pago.getIdInquilino());
         dto.setMontoTotal(pago.getMontoTotal());
+        dto.setMontoSeguro(pago.getMontoSeguro());
         dto.setMontoPagado(pago.getMontoPagado());
         dto.setMontoReembolso(pago.getMontoReembolso());
         dto.setFechaPago(pago.getFechaPago());

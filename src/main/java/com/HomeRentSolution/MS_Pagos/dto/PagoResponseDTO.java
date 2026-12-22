@@ -14,7 +14,8 @@ public class PagoResponseDTO extends RepresentationModel<PagoResponseDTO>{
     private Long idReserva;
     private Long idPropiedad;
     private Long idInquilino;
-    private BigDecimal montoTotal;
+    private BigDecimal montoTotal;   // total a pagar: estadía más seguro
+    private BigDecimal montoSeguro;  // parte del total que es el seguro
     private BigDecimal montoPagado;
     private BigDecimal montoReembolso;
     private LocalDateTime fechaPago;

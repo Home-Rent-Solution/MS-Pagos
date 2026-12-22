@@ -32,8 +32,10 @@ public class DataInitializar implements CommandLineRunner {
         Pago pendiente = crear(1L, 1L, 1L, "500000", EstadoPago.PENDIENTE, ahora.plusDays(3));
         pagoRepository.save(pendiente);
 
-        Pago pagado = crear(2L, 2L, 1L, "750000", EstadoPago.PAGADO, ahora.minusDays(2));
-        pagado.setMontoPagado(new BigDecimal("750000"));
+        // Reserva 2: $750.000 de estadía + $287.000 del seguro Premium de ejemplo de MS-Seguros (41 noches × $7.000)
+        Pago pagado = crear(2L, 2L, 1L, "1037000", EstadoPago.PAGADO, ahora.minusDays(2));
+        pagado.setMontoSeguro(new BigDecimal("287000"));
+        pagado.setMontoPagado(new BigDecimal("1037000"));
         pagado.setFechaPago(ahora.minusDays(4));
         pagado.setCodigoAutorizacion("1213");
         pagado.setUltimosDigitosTarjeta("6623");

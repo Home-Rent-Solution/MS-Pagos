@@ -43,6 +43,10 @@ public class Pago {
     @Column(nullable = false)
     private BigDecimal montoReembolso = BigDecimal.ZERO;
 
+    // Parte de montoTotal que corresponde al seguro de estadía (0 si la reserva no tiene seguro)
+    @Column(name = "monto_seguro")
+    private BigDecimal montoSeguro = BigDecimal.ZERO;
+
     // Texto (VARCHAR) y no ENUM de MySQL: así se pueden agregar estados nuevos sin migrar la tabla
     @Enumerated(EnumType.STRING)
     @JdbcTypeCode(SqlTypes.VARCHAR)

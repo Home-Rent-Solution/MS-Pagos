@@ -24,6 +24,7 @@ public class PagoAssembler extends RepresentationModelAssemblerSupport <Pago, Pa
         dto.setIdPropiedad(entidad.getIdPropiedad());
         dto.setIdInquilino(entidad.getIdInquilino());
         dto.setMontoTotal(entidad.getMontoTotal());
+        dto.setMontoSeguro(entidad.getMontoSeguro());
         dto.setMontoPagado(entidad.getMontoPagado());
         dto.setFechaPago(entidad.getFechaPago());
         dto.setFechaVencimiento(entidad.getFechaVencimiento());
