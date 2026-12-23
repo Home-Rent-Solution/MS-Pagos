@@ -1,5 +1,7 @@
 # MS-Pagos
 
+[![CI](https://github.com/Home-Rent-Solution/MS-Pagos/actions/workflows/ci.yml/badge.svg)](https://github.com/Home-Rent-Solution/MS-Pagos/actions/workflows/ci.yml)
+
 Microservicio de **pagos** de [Home Rent Solution](https://github.com/Home-Rent-Solution). El inquilino paga su reserva, más el seguro de estadía si lo contrató, con **Webpay Plus** desde "Mis reservas" en el [frontend](https://github.com/HomeRentSolutionII/homerentsolution-web). Cuando Transbank aprueba el pago, la reserva se confirma sola.
 
 Usa el **ambiente de integración de Transbank**, con las credenciales públicas de prueba del SDK: no se cobra dinero real.
@@ -126,7 +128,7 @@ Requisitos: **Java 25**, **MySQL** (usuario `root` sin contraseña, o la URL en 
 .\mvnw.cmd test
 ```
 
-53 pruebas con JUnit 5 y Mockito: servicio (validaciones, idempotencia, suma del seguro, retorno de Webpay aprobado, rechazado, anulado y con error, reembolso), controladores, listeners de RabbitMQ, manejo de errores y assembler HATEOAS. Webpay se simula, así que las pruebas no se conectan a Transbank.
+53 pruebas con JUnit 5 y Mockito: servicio (validaciones, idempotencia, suma del seguro, retorno de Webpay aprobado, rechazado, anulado y con error, reembolso), controladores, listeners de RabbitMQ, manejo de errores y assembler HATEOAS. Webpay se simula, así que las pruebas no se conectan a Transbank. Se ejecutan solas en cada push con GitHub Actions.
 
 ## Tecnologías
 
